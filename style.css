@@ -1393,6 +1393,22 @@ body[data-theme="dark"] #loginButton {
   margin: 0;
 }
 
+.ocr-text-details {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.ocr-text-details summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+#recognizedOcrText {
+  min-height: 10rem;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 .grade-image-preview {
   display: grid;
   justify-items: start;

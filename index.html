@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3f4f6">
     <meta name="description" content="Houd je schoolcijfers en gemiddelden eenvoudig bij.">
     <title>Mijn cijfers</title>
-    <link rel="stylesheet" href="./style.css?v=6">
+    <link rel="stylesheet" href="./style.css?v=8">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script type="module" src="./app.js?v=6"></script>
+    <script type="module" src="./app.js?v=8"></script>
   </head>
   <body>
     <div id="syncIndicator" class="sync-indicator" role="status" hidden>
@@ -148,6 +148,13 @@
                 </div>
                 <button id="recognizeGradesButton" class="secondary-action-button" type="button" disabled>Herken vakken en cijfers</button>
                 <p id="ocrStatus" class="settings-example" role="status" aria-live="polite"></p>
+                <details id="ocrTextDetails" class="ocr-text-details" hidden>
+                  <summary>Herkenningstekst controleren of aanpassen</summary>
+                  <p class="settings-example">Als vakken of cijfers verkeerd zijn gelezen, pas de tekst hieronder aan en laat de app de regels opnieuw omzetten.</p>
+                  <label for="recognizedOcrText">Herkenningstekst</label>
+                  <textarea id="recognizedOcrText" rows="8" spellcheck="false"></textarea>
+                  <button id="parseOcrTextButton" class="secondary-action-button" type="button">Lees aangepaste tekst opnieuw</button>
+                </details>
                 <section id="recognizedGradesPanel" class="recognized-grades-panel" aria-labelledby="recognizedGradesTitle" hidden>
                   <h4 id="recognizedGradesTitle">Controleer de herkende cijfers</h4>
                   <div id="recognizedGradesList" class="recognized-grades-list"></div>

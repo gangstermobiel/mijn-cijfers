@@ -94,6 +94,9 @@ const gradeListImagePreview = document.getElementById("gradeListImagePreview");
 const gradeListImagePreviewImage = document.getElementById("gradeListImagePreviewImage");
 const recognizeGradesButton = document.getElementById("recognizeGradesButton");
 const ocrStatus = document.getElementById("ocrStatus");
+const ocrTextDetails = document.getElementById("ocrTextDetails");
+const recognizedOcrText = document.getElementById("recognizedOcrText");
+const parseOcrTextButton = document.getElementById("parseOcrTextButton");
 const recognizedGradesPanel = document.getElementById("recognizedGradesPanel");
 const recognizedGradesList = document.getElementById("recognizedGradesList");
 const importRecognizedGradesButton = document.getElementById("importRecognizedGradesButton");
@@ -1571,52 +1574,141 @@ function handleSchoolYearSubmit(event) {
 }
 
 function parseRecognizedGradeLines(text) {
-  const gradePattern = /(?:^|[^\d])((?:10(?:[.,]0{1,2})?)|(?:[1-9](?:[.,]\d{1,2})?))(?!\d)/g;
-  const ignoredLinePattern = /^(?:rapport|resultaten?|cijfers?|vak|gemiddelde|periode|toets|datum|schooljaar|leerling|naam)\b/i;
+  const gradePattern = /(?<![\d/])((?:10(?:[.,]0{1,2})?)|(?:[1-9](?:[.,]\d{1,2})?))(?![\d/])/g;
+  const ignoredLinePattern = /^(?:rapport|resultaten?|cijfers?|vak(?:ken)?|gemiddelde|periode|toets|datum|schooljaar|leerling|naam|klas|docent|weging|cohort)\b/i;
   const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
   const recognized = [];
-  let possibleSubject = "";
 
   lines.forEach((line) => {
-    const matches = Array.from(line.matchAll(gradePattern));
-
-    if (matches.length === 0) {
-      if (/[a-zA-ZÀ-ÿ]/.test(line) && !ignoredLinePattern.test(line)) {
-        possibleSubject = line.replace(/^[^a-zA-ZÀ-ÿ]+|[^a-zA-ZÀ-ÿ]+$/g, "").trim();
-      }
+    if (ignoredLinePattern.test(line) || /\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b/.test(line) || /%/.test(line)) {
       return;
     }
 
-    const match = matches.find((entry) => {
+    const matches = Array.from(line.matchAll(gradePattern)).filter((entry) => {
       const value = Number(entry[1].replace(",", "."));
       return value >= 1 && value <= 10;
     });
 
-    if (!match) {
-      possibleSubject = "";
+    if (matches.length === 0) {
       return;
     }
 
-    const subjectFromLine = line.slice(0, match.index + match[0].length)
-      .replace(match[0], "")
+    const subjectSource = line.slice(0, matches[0].index).trim();
+    const subjectFromLine = subjectSource
       .replace(/[|:;,\-\s]+$/g, "")
       .replace(/^[|:;,\-\s]+/g, "")
       .trim();
-    const subject = subjectFromLine || possibleSubject;
-    possibleSubject = "";
+    const subject = subjectFromLine
+      .replace(/^\d{1,3}\s*[.)-]\s*/, "")
+      .replace(/\s+(?:toets|test|proefwerk|pta|examen|gemiddelde|rapportcijfer)\s*$/i, "")
+      .trim();
 
-    if (!subject || ignoredLinePattern.test(subject)) {
+    if (!subject || ignoredLinePattern.test(subject) || !/[a-zA-ZÀ-ÿ]/.test(subject)) {
       return;
     }
 
+    const candidates = matches.map((entry) => entry[1].replace(".", ","));
+    const grade = candidates.find((candidate) => candidate.includes(",")) || candidates[candidates.length - 1];
     recognized.push({
       subject: normalizeSubjectName(subject),
-      grade: match[1].replace(".", ","),
+      grade,
       weight: "1"
     });
   });
 
   return recognized;
+}
+
+async function createOcrImageVariants(file) {
+  const imageBitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const scale = Math.min(1.5, 2600 / Math.max(imageBitmap.width, imageBitmap.height));
+  const width = Math.max(1, Math.round(imageBitmap.width * scale));
+  const height = Math.max(1, Math.round(imageBitmap.height * scale));
+  const sourceCanvas = document.createElement("canvas");
+  sourceCanvas.width = width;
+  sourceCanvas.height = height;
+  const sourceContext = sourceCanvas.getContext("2d", { willReadFrequently: true });
+
+  if (!sourceContext) {
+    imageBitmap.close();
+    throw new Error("De afbeelding kon niet worden voorbereid.");
+  }
+
+  sourceContext.fillStyle = "#fff";
+  sourceContext.fillRect(0, 0, width, height);
+  sourceContext.drawImage(imageBitmap, 0, 0, width, height);
+  imageBitmap.close();
+
+  const sourcePixels = sourceContext.getImageData(0, 0, width, height);
+  const enhancedPixels = new Uint8ClampedArray(sourcePixels.data);
+  const histogram = new Uint32Array(256);
+  for (let index = 0; index < enhancedPixels.length; index += 4) {
+    const gray = Math.round(
+      enhancedPixels[index] * 0.299 +
+      enhancedPixels[index + 1] * 0.587 +
+      enhancedPixels[index + 2] * 0.114
+    );
+    const enhanced = Math.max(0, Math.min(255, Math.round((gray - 128) * 1.35 + 128)));
+    enhancedPixels[index] = enhanced;
+    enhancedPixels[index + 1] = enhanced;
+    enhancedPixels[index + 2] = enhanced;
+    histogram[enhanced] += 1;
+  }
+
+  const totalPixels = width * height;
+  let totalBrightness = 0;
+  for (let value = 0; value < 256; value += 1) {
+    totalBrightness += value * histogram[value];
+  }
+
+  let backgroundWeight = 0;
+  let backgroundBrightness = 0;
+  let threshold = 160;
+  let largestVariance = 0;
+  for (let value = 0; value < 256; value += 1) {
+    backgroundWeight += histogram[value];
+    if (!backgroundWeight) continue;
+
+    const foregroundWeight = totalPixels - backgroundWeight;
+    if (!foregroundWeight) break;
+
+    backgroundBrightness += value * histogram[value];
+    const backgroundMean = backgroundBrightness / backgroundWeight;
+    const foregroundMean = (totalBrightness - backgroundBrightness) / foregroundWeight;
+    const variance = backgroundWeight * foregroundWeight * (backgroundMean - foregroundMean) ** 2;
+    if (variance > largestVariance) {
+      largestVariance = variance;
+      threshold = value;
+    }
+  }
+
+  const enhancedCanvas = document.createElement("canvas");
+  enhancedCanvas.width = width;
+  enhancedCanvas.height = height;
+  const enhancedContext = enhancedCanvas.getContext("2d");
+  if (!enhancedContext) {
+    throw new Error("De afbeelding kon niet worden voorbereid.");
+  }
+  enhancedContext.putImageData(new ImageData(enhancedPixels, width, height), 0, 0);
+
+  const thresholdPixels = new Uint8ClampedArray(enhancedPixels);
+  for (let index = 0; index < thresholdPixels.length; index += 4) {
+    const color = thresholdPixels[index] > threshold ? 255 : 0;
+    thresholdPixels[index] = color;
+    thresholdPixels[index + 1] = color;
+    thresholdPixels[index + 2] = color;
+  }
+
+  const thresholdCanvas = document.createElement("canvas");
+  thresholdCanvas.width = width;
+  thresholdCanvas.height = height;
+  const thresholdContext = thresholdCanvas.getContext("2d");
+  if (!thresholdContext) {
+    throw new Error("De afbeelding kon niet worden voorbereid.");
+  }
+  thresholdContext.putImageData(new ImageData(thresholdPixels, width, height), 0, 0);
+
+  return [sourceCanvas, enhancedCanvas, thresholdCanvas];
 }
 
 function renderRecognizedGrades(grades) {
@@ -1688,6 +1780,8 @@ function clearGradeListImageSelection(clearInput = true) {
   gradeListImagePreview.hidden = true;
   recognizeGradesButton.disabled = true;
   ocrStatus.textContent = "";
+  recognizedOcrText.value = "";
+  ocrTextDetails.hidden = true;
   recognizedGradesList.replaceChildren();
   recognizedGradesPanel.hidden = true;
 }
@@ -1727,23 +1821,75 @@ async function recognizeGradesFromImage() {
   recognizeGradesButton.disabled = true;
   recognizeGradesButton.textContent = "Bezig met herkennen…";
   ocrStatus.textContent = "OCR wordt geladen. Je afbeelding blijft op dit apparaat.";
+  ocrTextDetails.hidden = true;
+  recognizedOcrText.value = "";
+  recognizedGradesPanel.hidden = true;
 
   let worker;
   try {
     const { default: Tesseract } = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js");
     const { createWorker } = Tesseract;
-    worker = await createWorker("nld", 1, {
+    worker = await createWorker("nld+eng", 1, {
       logger: (progress) => {
         if (progress.status === "recognizing text") {
           ocrStatus.textContent = `Tekst herkennen… ${Math.round(progress.progress * 100)}%`;
-        } else if (progress.status === "loading language traineddata") {
-          ocrStatus.textContent = "Nederlandse taalherkenning laden…";
+        } else if (progress.status.startsWith("loading")) {
+          ocrStatus.textContent = "Nederlandse en Engelse taalherkenning laden…";
         }
       }
     });
 
-    const { data } = await worker.recognize(imageFile);
-    const grades = parseRecognizedGradeLines(data.text);
+    const variants = await createOcrImageVariants(imageFile);
+    const attempts = [];
+    const pageSegmentationModes = ["6", "11", "4"];
+    let completed = 0;
+
+    for (const variant of variants) {
+      for (const pageSegmentationMode of pageSegmentationModes) {
+        await worker.setParameters({ tessedit_pageseg_mode: pageSegmentationMode });
+        const { data } = await worker.recognize(variant);
+        attempts.push({
+          text: data.text,
+          grades: parseRecognizedGradeLines(data.text),
+          confidence: Number.isFinite(data.confidence) ? data.confidence : 0
+        });
+        completed += 1;
+        ocrStatus.textContent = `Foto controleren… ${Math.round((completed / (variants.length * pageSegmentationModes.length)) * 100)}%`;
+      }
+    }
+
+    const candidateCounts = new Map();
+    attempts.forEach((attempt) => {
+      attempt.grades.forEach((grade) => {
+        const key = `${grade.subject.toLocaleLowerCase("nl-NL")}|${grade.grade}`;
+        const candidate = candidateCounts.get(key) || { ...grade, count: 0, confidence: 0 };
+        candidate.count += 1;
+        candidate.confidence += attempt.confidence;
+        candidateCounts.set(key, candidate);
+      });
+    });
+
+    const candidatesBySubject = new Map();
+    candidateCounts.forEach((candidate) => {
+      const key = candidate.subject.toLocaleLowerCase("nl-NL");
+      const candidates = candidatesBySubject.get(key) || [];
+      candidates.push(candidate);
+      candidatesBySubject.set(key, candidates);
+    });
+
+    const grades = Array.from(candidatesBySubject.values()).map((candidates) => {
+      candidates.sort((first, second) =>
+        second.count - first.count || second.confidence - first.confidence
+      );
+      const best = candidates[0];
+      return { subject: best.subject, grade: best.grade, weight: best.weight };
+    });
+    const bestAttempt = [...attempts].sort((first, second) =>
+      (second.grades.length * 100 + second.confidence) -
+      (first.grades.length * 100 + first.confidence)
+    )[0];
+    recognizedOcrText.value = bestAttempt?.text || "";
+    ocrTextDetails.hidden = !recognizedOcrText.value;
 
     if (grades.length === 0) {
       ocrStatus.textContent = "Ik kon geen regels met vakken en cijfers herkennen. Probeer een scherpere foto of vul het cijfer handmatig in.";
@@ -1751,7 +1897,7 @@ async function recognizeGradesFromImage() {
     }
 
     renderRecognizedGrades(grades);
-    ocrStatus.textContent = `${grades.length} mogelijke cijfers herkend. Controleer en verbeter ze hieronder voordat je ze toevoegt.`;
+    ocrStatus.textContent = `${grades.length} mogelijke cijfers gevonden. Controleer de vakken en cijfers; OCR kan fouten maken.`;
   } catch (error) {
     console.error("Kon geen tekst uit de afbeelding herkennen.", error);
     ocrStatus.textContent = "De tekstherkenning is mislukt. Controleer je internetverbinding en probeer opnieuw.";
@@ -1808,6 +1954,18 @@ function importRecognizedGrades() {
   renderApp();
   clearGradeListImageSelection();
   showToast(`${grades.length} herkende cijfers toegevoegd.`, "success");
+}
+
+function parseEditedOcrText() {
+  const grades = parseRecognizedGradeLines(recognizedOcrText.value);
+  if (grades.length === 0) {
+    ocrStatus.textContent = "Geen duidelijke vak/cijfer-regels gevonden. Pas de tekst aan zodat een regel bijvoorbeeld ‘Wiskunde 7,5’ bevat.";
+    recognizedGradesPanel.hidden = true;
+    return;
+  }
+
+  renderRecognizedGrades(grades);
+  ocrStatus.textContent = `${grades.length} regels uit de aangepaste tekst gevonden. Controleer ze voor het toevoegen.`;
 }
 
 async function addGrade(event) {
@@ -2641,6 +2799,7 @@ function initializeApp() {
   gradeForm.addEventListener("submit", addGrade);
   gradeListImageInput.addEventListener("change", handleGradeListImageSelection);
   recognizeGradesButton.addEventListener("click", recognizeGradesFromImage);
+  parseOcrTextButton.addEventListener("click", parseEditedOcrText);
   importRecognizedGradesButton.addEventListener("click", importRecognizedGrades);
   clearRecognizedGradesButton.addEventListener("click", clearGradeListImageSelection);
   goalForm.addEventListener("submit", calculateGoal);
