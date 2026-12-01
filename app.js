@@ -1619,6 +1619,135 @@ function parseRecognizedGradeLines(text) {
   return recognized;
 }
 
+function groupOcrWordsIntoRows(words) {
+  const sortedWords = words
+    .filter((word) => word.text?.trim() && word.bbox)
+    .map((word) => ({
+      ...word,
+      centerY: (word.bbox.y0 + word.bbox.y1) / 2,
+      centerX: (word.bbox.x0 + word.bbox.x1) / 2,
+      height: word.bbox.y1 - word.bbox.y0
+    }))
+    .sort((first, second) => first.centerY - second.centerY || first.centerX - second.centerX);
+  const rows = [];
+
+  sortedWords.forEach((word) => {
+    const lastRow = rows[rows.length - 1];
+    const rowCenterY = lastRow
+      ? lastRow.reduce((total, entry) => total + entry.centerY, 0) / lastRow.length
+      : 0;
+    const rowHeight = lastRow
+      ? lastRow.reduce((total, entry) => total + entry.height, 0) / lastRow.length
+      : 0;
+
+    if (lastRow && Math.abs(word.centerY - rowCenterY) <= Math.max(8, rowHeight * 0.7)) {
+      lastRow.push(word);
+    } else {
+      rows.push([word]);
+    }
+  });
+
+  return rows.map((row) => row.sort((first, second) => first.centerX - second.centerX));
+}
+
+function parseMagisterGradeTable(words) {
+  const rows = groupOcrWordsIntoRows(words);
+  const headerRowIndex = rows.findIndex((row) => {
+    const text = row.map((word) => word.text.toLocaleLowerCase("nl-NL")).join(" ");
+    return /\bvak\b/.test(text) && /\bresult(?:aat|at)\b/.test(text);
+  });
+
+  if (headerRowIndex < 0) {
+    return { hasMagisterHeaders: false, grades: [] };
+  }
+
+  const header = rows[headerRowIndex];
+  const findHeaderWord = (pattern) => header.find((word) => pattern.test(word.text.toLocaleLowerCase("nl-NL")));
+  const subjectHeader = findHeaderWord(/^vak$/);
+  const dateHeader = findHeaderWord(/^datum$/);
+  const descriptionHeader = findHeaderWord(/^omschrijving$/);
+  const resultHeader = findHeaderWord(/^result(?:aat|at)$/);
+  const weightHeader = findHeaderWord(/^weegfactor$/);
+
+  if (!subjectHeader || !resultHeader) {
+    return { hasMagisterHeaders: false, grades: [] };
+  }
+
+  const subjectLimit = dateHeader
+    ? (subjectHeader.centerX + dateHeader.centerX) / 2
+    : (subjectHeader.centerX + resultHeader.centerX) / 2;
+  const resultLeft = descriptionHeader
+    ? (descriptionHeader.centerX + resultHeader.centerX) / 2
+    : (subjectLimit + resultHeader.centerX) / 2;
+  const resultRight = weightHeader
+    ? (resultHeader.centerX + weightHeader.centerX) / 2
+    : resultHeader.centerX + Math.max(45, resultHeader.bbox.x1 - resultHeader.bbox.x0);
+  const gradePattern = /^(?:10(?:[.,]0{1,2})?|[1-9](?:[.,]\d{1,2})?)$/;
+  const rowsOfGrades = [];
+
+  rows.slice(headerRowIndex + 1).forEach((row) => {
+    const subjectWords = row.filter((word) => word.centerX < subjectLimit);
+    const subject = subjectWords
+      .map((word) => word.text)
+      .join(" ")
+      .replace(/^\d{1,3}\s*[.)-]\s*/, "")
+      .replace(/[|:;]+/g, " ")
+      .trim();
+
+    if (!subject || !/[a-zA-ZÀ-ÿ]/.test(subject)) {
+      return;
+    }
+
+    const resultWords = row.filter((word) => word.centerX >= resultLeft && word.centerX <= resultRight);
+    const resultToken = resultWords
+      .map((word) => word.text.replace(/[Oo]/g, "0").replace(/[|]/g, "1").replace(",", "."))
+      .find((token) => gradePattern.test(token));
+
+    if (!resultToken) {
+      return;
+    }
+
+    const weightToken = weightHeader
+      ? row.find((word) => word.centerX > resultRight)?.text
+      : undefined;
+    const parsedWeight = Number(weightToken);
+    const excluded = /^(?:vak|datum|omschrijving|resultaat|resultat|weegfactor|totaal|gemiddelde)$/i;
+
+    if (excluded.test(subject)) {
+      return;
+    }
+
+    const descriptionStart = dateHeader && descriptionHeader
+      ? (dateHeader.centerX + descriptionHeader.centerX) / 2
+      : subjectLimit;
+    const descriptionWords = row.filter((word) =>
+      descriptionHeader &&
+      word.centerX > descriptionStart &&
+      word.centerX < resultLeft
+    );
+    const dateWords = row.filter((word) =>
+      dateHeader &&
+      word.centerX >= subjectLimit &&
+      word.centerX < descriptionStart
+    );
+    const note = [...descriptionWords, ...dateWords]
+      .sort((first, second) => first.centerX - second.centerX)
+      .map((word) => word.text)
+      .join(" ")
+      .trim()
+      .slice(0, 120);
+
+    rowsOfGrades.push({
+      subject: normalizeSubjectName(subject),
+      grade: resultToken.replace(".", ","),
+      weight: Number.isFinite(parsedWeight) && parsedWeight >= 1 ? String(Math.round(parsedWeight)) : "1",
+      note
+    });
+  });
+
+  return { hasMagisterHeaders: true, grades: rowsOfGrades };
+}
+
 async function createOcrImageVariants(file) {
   const imageBitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   const scale = Math.min(1.5, 2600 / Math.max(imageBitmap.width, imageBitmap.height));
@@ -1748,6 +1877,15 @@ function renderRecognizedGrades(grades) {
     weightInputElement.required = true;
     weightLabel.appendChild(weightInputElement);
 
+    const noteLabel = document.createElement("label");
+    const noteInputElement = document.createElement("input");
+    noteLabel.textContent = "Omschrijving / datum";
+    noteInputElement.type = "text";
+    noteInputElement.maxLength = 120;
+    noteInputElement.className = "recognized-note-input";
+    noteInputElement.value = grade.note || "";
+    noteLabel.appendChild(noteInputElement);
+
     const removeButton = document.createElement("button");
     removeButton.type = "button";
     removeButton.className = "secondary-action-button recognized-remove-button";
@@ -1760,7 +1898,7 @@ function renderRecognizedGrades(grades) {
       }
     });
 
-    row.append(subjectLabel, gradeLabel, weightLabel, removeButton);
+    row.append(subjectLabel, gradeLabel, weightLabel, noteLabel, removeButton);
     recognizedGradesList.appendChild(row);
   });
 
@@ -1850,7 +1988,7 @@ async function recognizeGradesFromImage() {
         const { data } = await worker.recognize(variant);
         attempts.push({
           text: data.text,
-          grades: parseRecognizedGradeLines(data.text),
+            magister: parseMagisterGradeTable(data.words || []),
           confidence: Number.isFinite(data.confidence) ? data.confidence : 0
         });
         completed += 1;
@@ -1858,41 +1996,76 @@ async function recognizeGradesFromImage() {
       }
     }
 
+    const tableAttempts = attempts.filter((attempt) => attempt.magister.hasMagisterHeaders);
+    if (tableAttempts.length === 0) {
+      const bestTextAttempt = [...attempts].sort((first, second) =>
+        second.confidence - first.confidence
+      )[0];
+      recognizedOcrText.value = bestTextAttempt?.text || "";
+      ocrTextDetails.hidden = !recognizedOcrText.value;
+      ocrStatus.textContent = "Ik herken de Magister-kolomkoppen niet. Gebruik ‘Laatste cijfers’ en zorg dat de koppen Vak en Resultaat volledig op de foto staan.";
+      return;
+    }
+
     const candidateCounts = new Map();
     attempts.forEach((attempt) => {
-      attempt.grades.forEach((grade) => {
-        const key = `${grade.subject.toLocaleLowerCase("nl-NL")}|${grade.grade}`;
-        const candidate = candidateCounts.get(key) || { ...grade, count: 0, confidence: 0 };
-        candidate.count += 1;
-        candidate.confidence += attempt.confidence;
-        candidateCounts.set(key, candidate);
+      if (!attempt.magister.hasMagisterHeaders) {
+        return;
+      }
+
+      const occurrenceCounts = new Map();
+      attempt.magister.grades.forEach((grade) => {
+        const subjectKey = grade.subject.toLocaleLowerCase("nl-NL")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9]/g, "");
+        const occurrence = occurrenceCounts.get(subjectKey) || 0;
+        occurrenceCounts.set(subjectKey, occurrence + 1);
+        const rowKey = `${subjectKey}|${occurrence}`;
+        const candidate = candidateCounts.get(rowKey) || {
+          subjectVotes: new Map(),
+          noteVotes: new Map(),
+          gradeVotes: new Map(),
+          weightVotes: new Map()
+        };
+        const subjectVote = candidate.subjectVotes.get(grade.subject) || { count: 0, confidence: 0 };
+        subjectVote.count += 1;
+        subjectVote.confidence += attempt.confidence;
+        candidate.subjectVotes.set(grade.subject, subjectVote);
+        const noteVote = candidate.noteVotes.get(grade.note) || { count: 0, confidence: 0 };
+        noteVote.count += 1;
+        noteVote.confidence += attempt.confidence;
+        candidate.noteVotes.set(grade.note, noteVote);
+        const gradeVote = candidate.gradeVotes.get(grade.grade) || { count: 0, confidence: 0 };
+        gradeVote.count += 1;
+        gradeVote.confidence += attempt.confidence;
+        candidate.gradeVotes.set(grade.grade, gradeVote);
+        const weightVote = candidate.weightVotes.get(grade.weight) || { count: 0, confidence: 0 };
+        weightVote.count += 1;
+        weightVote.confidence += attempt.confidence;
+        candidate.weightVotes.set(grade.weight, weightVote);
+        candidateCounts.set(rowKey, candidate);
       });
     });
 
-    const candidatesBySubject = new Map();
-    candidateCounts.forEach((candidate) => {
-      const key = candidate.subject.toLocaleLowerCase("nl-NL");
-      const candidates = candidatesBySubject.get(key) || [];
-      candidates.push(candidate);
-      candidatesBySubject.set(key, candidates);
-    });
-
-    const grades = Array.from(candidatesBySubject.values()).map((candidates) => {
-      candidates.sort((first, second) =>
-        second.count - first.count || second.confidence - first.confidence
-      );
-      const best = candidates[0];
-      return { subject: best.subject, grade: best.grade, weight: best.weight };
-    });
-    const bestAttempt = [...attempts].sort((first, second) =>
-      (second.grades.length * 100 + second.confidence) -
-      (first.grades.length * 100 + first.confidence)
+    const chooseMostVoted = (votes) => [...votes.entries()].sort((first, second) =>
+      second[1].count - first[1].count || second[1].confidence - first[1].confidence
+    )[0]?.[0];
+    const grades = Array.from(candidateCounts.values()).map((candidate) => ({
+      subject: chooseMostVoted(candidate.subjectVotes),
+      note: chooseMostVoted(candidate.noteVotes),
+      grade: chooseMostVoted(candidate.gradeVotes),
+      weight: chooseMostVoted(candidate.weightVotes) || "1"
+    }));
+    const bestAttempt = [...tableAttempts].sort((first, second) =>
+      (second.magister.grades.length * 100 + second.confidence) -
+      (first.magister.grades.length * 100 + first.confidence)
     )[0];
     recognizedOcrText.value = bestAttempt?.text || "";
     ocrTextDetails.hidden = !recognizedOcrText.value;
 
     if (grades.length === 0) {
-      ocrStatus.textContent = "Ik kon geen regels met vakken en cijfers herkennen. Probeer een scherpere foto of vul het cijfer handmatig in.";
+      ocrStatus.textContent = "De Magister-kolommen zijn gevonden, maar ik kon geen cijfers in de kolom Resultaat uitlezen. Probeer een scherpere foto waarop de volledige tabel zichtbaar is.";
       return;
     }
 
@@ -1920,7 +2093,8 @@ function importRecognizedGrades() {
   const grades = rows.map((row) => ({
     subject: normalizeSubjectName(row.querySelector(".recognized-subject-input").value),
     grade: parseGradeValue(row.querySelector(".recognized-grade-input").value),
-    weight: parseGradeValue(row.querySelector(".recognized-weight-input").value)
+    weight: parseGradeValue(row.querySelector(".recognized-weight-input").value),
+    note: row.querySelector(".recognized-note-input").value.trim()
   }));
   const invalidGrade = grades.find((grade) =>
     !grade.subject || !Number.isFinite(grade.grade) || grade.grade < 1 || grade.grade > 10 ||
@@ -1946,7 +2120,7 @@ function importRecognizedGrades() {
       id: createId(),
       grade: grade.grade,
       weight: Math.round(grade.weight),
-      note: "Geïmporteerd uit cijferlijst"
+      note: grade.note || "Geïmporteerd uit Magister"
     });
   });
 
