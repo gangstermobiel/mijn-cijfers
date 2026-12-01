@@ -1673,26 +1673,33 @@ function parseMagisterGradeTable(words) {
     return { hasMagisterHeaders: false, grades: [] };
   }
 
+  const columnBoundary = (leftColumn, rightColumn) => (leftColumn.bbox.x1 + rightColumn.bbox.x0) / 2;
   const subjectLimit = dateHeader
-    ? (subjectHeader.centerX + dateHeader.centerX) / 2
-    : (subjectHeader.centerX + resultHeader.centerX) / 2;
+    ? columnBoundary(subjectHeader, dateHeader)
+    : columnBoundary(subjectHeader, resultHeader);
+  const dateLimit = dateHeader && descriptionHeader
+    ? columnBoundary(dateHeader, descriptionHeader)
+    : subjectLimit;
   const resultLeft = descriptionHeader
-    ? (descriptionHeader.centerX + resultHeader.centerX) / 2
-    : (subjectLimit + resultHeader.centerX) / 2;
+    ? columnBoundary(descriptionHeader, resultHeader)
+    : subjectLimit;
   const resultRight = weightHeader
-    ? (resultHeader.centerX + weightHeader.centerX) / 2
+    ? columnBoundary(resultHeader, weightHeader)
     : resultHeader.centerX + Math.max(45, resultHeader.bbox.x1 - resultHeader.bbox.x0);
   const gradePattern = /^(?:10(?:[.,]0{1,2})?|[1-9](?:[.,]\d{1,2})?)$/;
   const rowsOfGrades = [];
 
   rows.slice(headerRowIndex + 1).forEach((row) => {
-    const subjectWords = row.filter((word) => word.centerX < subjectLimit);
-    const subject = subjectWords
+    const dateWord = dateHeader && row.find((word) => /^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(word.text));
+    const rowSubjectLimit = dateWord ? dateWord.centerX : subjectLimit;
+    const subjectWords = row.filter((word) => word.centerX < rowSubjectLimit);
+    const subjectText = subjectWords
       .map((word) => word.text)
       .join(" ")
       .replace(/^\d{1,3}\s*[.)-]\s*/, "")
       .replace(/[|:;]+/g, " ")
       .trim();
+    const subject = subjectText.replace(/\s+/g, " ").trim();
 
     if (!subject || !/[a-zA-ZÀ-ÿ]/.test(subject)) {
       return;
@@ -1708,29 +1715,23 @@ function parseMagisterGradeTable(words) {
     }
 
     const weightToken = weightHeader
-      ? row.find((word) => word.centerX > resultRight)?.text
+      ? row.filter((word) => word.centerX > resultRight)
+        .map((word) => word.text.replace(/[Oo]/g, "0").replace(/[|Il]/g, "1").replace(",", "."))
+        .find((token) => /^\d+(?:\.\d+)?$/.test(token))
       : undefined;
-    const parsedWeight = Number(weightToken);
+    const parsedWeight = parseGradeValue(weightToken);
     const excluded = /^(?:vak|datum|omschrijving|resultaat|resultat|weegfactor|totaal|gemiddelde)$/i;
 
     if (excluded.test(subject)) {
       return;
     }
 
-    const descriptionStart = dateHeader && descriptionHeader
-      ? (dateHeader.centerX + descriptionHeader.centerX) / 2
-      : subjectLimit;
-    const descriptionWords = row.filter((word) =>
-      descriptionHeader &&
-      word.centerX > descriptionStart &&
+    const noteStart = dateWord?.centerX ?? (descriptionHeader ? dateLimit : subjectLimit);
+    const noteWords = row.filter((word) =>
+      word.centerX >= noteStart &&
       word.centerX < resultLeft
     );
-    const dateWords = row.filter((word) =>
-      dateHeader &&
-      word.centerX >= subjectLimit &&
-      word.centerX < descriptionStart
-    );
-    const note = [...descriptionWords, ...dateWords]
+    const note = noteWords
       .sort((first, second) => first.centerX - second.centerX)
       .map((word) => word.text)
       .join(" ")
@@ -1738,7 +1739,7 @@ function parseMagisterGradeTable(words) {
       .slice(0, 120);
 
     rowsOfGrades.push({
-      subject: normalizeSubjectName(subject),
+      subject: normalizeRecognizedSubjectName(subject),
       grade: resultToken.replace(".", ","),
       weight: Number.isFinite(parsedWeight) && parsedWeight >= 1 ? String(Math.round(parsedWeight)) : "1",
       note
@@ -1746,6 +1747,13 @@ function parseMagisterGradeTable(words) {
   });
 
   return { hasMagisterHeaders: true, grades: rowsOfGrades };
+}
+
+function normalizeRecognizedSubjectName(value) {
+  const cleanedValue = value.trim().replace(/\s+/g, " ");
+  return cleanedValue
+    ? cleanedValue.charAt(0).toLocaleUpperCase("nl-NL") + cleanedValue.slice(1)
+    : "";
 }
 
 async function createOcrImageVariants(file) {
