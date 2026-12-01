@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3f4f6">
     <meta name="description" content="Houd je schoolcijfers en gemiddelden eenvoudig bij.">
     <title>Mijn cijfers</title>
-    <link rel="stylesheet" href="./style.css?v=4">
+    <link rel="stylesheet" href="./style.css?v=6">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script type="module" src="./app.js?v=4"></script>
+    <script type="module" src="./app.js?v=6"></script>
   </head>
   <body>
     <div id="syncIndicator" class="sync-indicator" role="status" hidden>
@@ -136,7 +136,26 @@
           <section id="panel-add" class="tab-panel" aria-labelledby="tab-add" hidden>
             <section class="input-section" aria-labelledby="addTitle">
               <h2 id="addTitle">Cijfer toevoegen</h2>
-              <p class="section-intro">Vul je cijfer in. Je kunt ook een weging en omschrijving toevoegen.</p>
+              <p class="section-intro">Herken cijfers automatisch van een foto of vul ze handmatig in.</p>
+              <section class="grade-list-import-card" aria-labelledby="gradeListImportTitle">
+                <h3 id="gradeListImportTitle">Cijfers herkennen van een foto</h3>
+                <p class="section-intro">Kies een foto van je cijferlijst. De foto wordt op dit apparaat verwerkt en niet geüpload. Controleer de herkende cijfers voordat je ze toevoegt.</p>
+                <label for="gradeListImageInput">Foto maken of afbeelding kiezen</label>
+                <input id="gradeListImageInput" name="gradeListImage" type="file" accept="image/*" capture="environment">
+                <p class="settings-example">Maximaal 10 MB. Een scherpe foto waarop vaknamen en cijfers goed leesbaar zijn werkt het best.</p>
+                <div id="gradeListImagePreview" class="grade-image-preview" hidden>
+                  <img id="gradeListImagePreviewImage" alt="Voorbeeld van de gekozen cijferlijst">
+                </div>
+                <button id="recognizeGradesButton" class="secondary-action-button" type="button" disabled>Herken vakken en cijfers</button>
+                <p id="ocrStatus" class="settings-example" role="status" aria-live="polite"></p>
+                <section id="recognizedGradesPanel" class="recognized-grades-panel" aria-labelledby="recognizedGradesTitle" hidden>
+                  <h4 id="recognizedGradesTitle">Controleer de herkende cijfers</h4>
+                  <div id="recognizedGradesList" class="recognized-grades-list"></div>
+                  <button id="importRecognizedGradesButton" type="button">Voeg herkende cijfers toe</button>
+                  <button id="clearRecognizedGradesButton" class="secondary-action-button" type="button">Wissen</button>
+                </section>
+              </section>
+              <h3>Handmatig een cijfer toevoegen</h3>
               <form id="gradeForm">
                 <div class="form-group">
                   <label for="subjectInput">Vak</label>
@@ -156,15 +175,6 @@
                 <div class="form-group">
                   <label for="gradeNoteInput">Omschrijving <span>(optioneel)</span></label>
                   <input id="gradeNoteInput" name="note" type="text" maxlength="120" placeholder="Bijvoorbeeld: Hoofdstuk 3">
-                </div>
-                <div class="form-group">
-                  <label for="gradeImageInput">Foto bij dit cijfer <span>(optioneel)</span></label>
-                  <input id="gradeImageInput" name="image" type="file" accept="image/*" capture="environment">
-                  <p class="settings-example">Maak een foto of kies een afbeelding. Maximaal 10 MB; de foto wordt verkleind voor opslag.</p>
-                  <div id="gradeImagePreview" class="grade-image-preview" hidden>
-                    <img id="gradeImagePreviewImage" alt="Voorbeeld van de geselecteerde foto">
-                    <button id="removeGradeImageButton" class="secondary-action-button" type="button">Foto verwijderen</button>
-                  </div>
                 </div>
                 <button id="addGradeButton" type="submit">Cijfer opslaan</button>
               </form>

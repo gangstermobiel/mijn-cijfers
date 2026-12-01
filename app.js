@@ -13,13 +13,6 @@ import {
   setDoc,
   enableIndexedDbPersistence
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
-import {
-  deleteObject,
-  getDownloadURL,
-  getStorage,
-  ref,
-  uploadBytes
-} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js";
 
 const STORAGE_KEY = "cijferCalculatorSubjects";
 const SETTINGS_KEY = "cijferCalculatorSettings";
@@ -51,7 +44,6 @@ console.log("Firebase config geladen voor project:", firebaseConfig.projectId);
 const firebaseApp = initializeFirebaseApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
 const db = getFirestore(firebaseApp);
-const storage = getStorage(firebaseApp);
 
 // Enable offline persistence
 if (typeof window !== "undefined") {
@@ -97,10 +89,15 @@ const subjectInput = document.getElementById("subjectInput");
 const gradeInput = document.getElementById("gradeInput");
 const gradeWeightInput = document.getElementById("gradeWeightInput");
 const gradeNoteInput = document.getElementById("gradeNoteInput");
-const gradeImageInput = document.getElementById("gradeImageInput");
-const gradeImagePreview = document.getElementById("gradeImagePreview");
-const gradeImagePreviewImage = document.getElementById("gradeImagePreviewImage");
-const removeGradeImageButton = document.getElementById("removeGradeImageButton");
+const gradeListImageInput = document.getElementById("gradeListImageInput");
+const gradeListImagePreview = document.getElementById("gradeListImagePreview");
+const gradeListImagePreviewImage = document.getElementById("gradeListImagePreviewImage");
+const recognizeGradesButton = document.getElementById("recognizeGradesButton");
+const ocrStatus = document.getElementById("ocrStatus");
+const recognizedGradesPanel = document.getElementById("recognizedGradesPanel");
+const recognizedGradesList = document.getElementById("recognizedGradesList");
+const importRecognizedGradesButton = document.getElementById("importRecognizedGradesButton");
+const clearRecognizedGradesButton = document.getElementById("clearRecognizedGradesButton");
 const decimalSelect = document.getElementById("decimalSelect");
 const decimalExample = document.getElementById("decimalExample");
 const passingGradeInput = document.getElementById("passingGradeInput");
@@ -183,7 +180,8 @@ let isAuthBusy = false;
 let isAuthInitialized = false;
 let isOfflineMode = false;
 let remoteSyncQueue = Promise.resolve();
-let selectedGradeImagePreviewUrl = null;
+let selectedGradeListPreviewUrl = null;
+let isRecognizingGrades = false;
 
 window.addEventListener("error", (event) => {
   setAuthFeedback(`Opstartfout: ${event.message}`, "error");
@@ -241,21 +239,6 @@ function getSubjectKey(subjectName) {
   return subjectName.toLocaleLowerCase("nl-NL");
 }
 
-function sanitizeGradeImageUrl(value) {
-  if (typeof value !== "string") {
-    return "";
-  }
-
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "firebasestorage.googleapis.com"
-      ? url.href
-      : "";
-  } catch {
-    return "";
-  }
-}
-
 function sanitizeGrade(rawGrade) {
   const parsedGrade = parseGradeValue(rawGrade.grade);
   const parsedWeight = parseGradeValue(rawGrade.weight);
@@ -269,11 +252,7 @@ function sanitizeGrade(rawGrade) {
     id: rawGrade.id || createId(),
     grade: parsedGrade,
     weight: Number.isNaN(parsedWeight) || parsedWeight < 1 ? 1 : Math.round(parsedWeight),
-    note,
-    imagePath: typeof rawGrade.imagePath === "string" && rawGrade.imagePath.startsWith("users/")
-      ? rawGrade.imagePath
-      : "",
-    imageUrl: sanitizeGradeImageUrl(rawGrade.imageUrl)
+    note
   };
 }
 
@@ -1297,20 +1276,6 @@ function renderSubjectsList() {
       actionWrapper.style.gap = "0.45rem";
       actionWrapper.style.justifyItems = "end";
       actionWrapper.style.flexShrink = "0";
-      if (gradeEntry.imageUrl) {
-        const imageLink = document.createElement("a");
-        const image = document.createElement("img");
-        imageLink.href = gradeEntry.imageUrl;
-        imageLink.target = "_blank";
-        imageLink.rel = "noopener noreferrer";
-        imageLink.className = "subject-grade-image-link";
-        image.title = "Foto bij dit cijfer openen";
-        image.alt = `Foto bij cijfer ${formatGrade(gradeEntry.grade)} voor ${subject.name}`;
-        image.loading = "lazy";
-        image.src = gradeEntry.imageUrl;
-        imageLink.appendChild(image);
-        noteElement.insertAdjacentElement("afterend", imageLink);
-      }
       actionWrapper.appendChild(weightElement);
       actionWrapper.appendChild(createGradeDeleteButton(subject.key, gradeEntry.id, "Wis"));
 
@@ -1605,114 +1570,244 @@ function handleSchoolYearSubmit(event) {
   renderApp();
 }
 
-async function compressGradeImage(file) {
-  if (!file.type.startsWith("image/")) {
-    throw new Error("Kies een afbeeldingsbestand.");
-  }
+function parseRecognizedGradeLines(text) {
+  const gradePattern = /(?:^|[^\d])((?:10(?:[.,]0{1,2})?)|(?:[1-9](?:[.,]\d{1,2})?))(?!\d)/g;
+  const ignoredLinePattern = /^(?:rapport|resultaten?|cijfers?|vak|gemiddelde|periode|toets|datum|schooljaar|leerling|naam)\b/i;
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const recognized = [];
+  let possibleSubject = "";
 
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error("De foto is groter dan 10 MB. Kies een kleinere foto.");
-  }
+  lines.forEach((line) => {
+    const matches = Array.from(line.matchAll(gradePattern));
 
-  const imageBitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1600 / Math.max(imageBitmap.width, imageBitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(imageBitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(imageBitmap.height * scale));
-  const context = canvas.getContext("2d");
+    if (matches.length === 0) {
+      if (/[a-zA-ZÀ-ÿ]/.test(line) && !ignoredLinePattern.test(line)) {
+        possibleSubject = line.replace(/^[^a-zA-ZÀ-ÿ]+|[^a-zA-ZÀ-ÿ]+$/g, "").trim();
+      }
+      return;
+    }
 
-  if (!context) {
-    imageBitmap.close();
-    throw new Error("De foto kon niet worden verwerkt.");
-  }
+    const match = matches.find((entry) => {
+      const value = Number(entry[1].replace(",", "."));
+      return value >= 1 && value <= 10;
+    });
 
-  context.drawImage(imageBitmap, 0, 0, canvas.width, canvas.height);
-  imageBitmap.close();
+    if (!match) {
+      possibleSubject = "";
+      return;
+    }
 
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    const subjectFromLine = line.slice(0, match.index + match[0].length)
+      .replace(match[0], "")
+      .replace(/[|:;,\-\s]+$/g, "")
+      .replace(/^[|:;,\-\s]+/g, "")
+      .trim();
+    const subject = subjectFromLine || possibleSubject;
+    possibleSubject = "";
 
-  if (!blob) {
-    throw new Error("De foto kon niet worden verwerkt.");
-  }
+    if (!subject || ignoredLinePattern.test(subject)) {
+      return;
+    }
 
-  if (blob.size > 5 * 1024 * 1024) {
-    throw new Error("De verkleinde foto is nog groter dan 5 MB. Kies een kleinere foto.");
-  }
+    recognized.push({
+      subject: normalizeSubjectName(subject),
+      grade: match[1].replace(".", ","),
+      weight: "1"
+    });
+  });
 
-  return blob;
+  return recognized;
 }
 
-async function uploadGradeImage(file, gradeId) {
-  if (!currentUser) {
-    throw new Error("Log in om een foto bij je cijfer op te slaan.");
-  }
+function renderRecognizedGrades(grades) {
+  recognizedGradesList.replaceChildren();
 
-  const imageBlob = await compressGradeImage(file);
-  const imagePath = `users/${currentUser.uid}/grades/${gradeId}.jpg`;
-  const imageRef = ref(storage, imagePath);
-  await uploadBytes(imageRef, imageBlob, { contentType: "image/jpeg" });
+  grades.forEach((grade, index) => {
+    const row = document.createElement("div");
+    row.className = "recognized-grade-row";
 
-  return {
-    imagePath,
-    imageUrl: await getDownloadURL(imageRef)
-  };
+    const subjectLabel = document.createElement("label");
+    const subjectInputElement = document.createElement("input");
+    subjectLabel.textContent = `Vak ${index + 1}`;
+    subjectInputElement.type = "text";
+    subjectInputElement.className = "recognized-subject-input";
+    subjectInputElement.value = grade.subject;
+    subjectInputElement.required = true;
+    subjectLabel.appendChild(subjectInputElement);
+
+    const gradeLabel = document.createElement("label");
+    const gradeInputElement = document.createElement("input");
+    gradeLabel.textContent = "Cijfer";
+    gradeInputElement.type = "text";
+    gradeInputElement.inputMode = "decimal";
+    gradeInputElement.className = "recognized-grade-input";
+    gradeInputElement.value = grade.grade;
+    gradeInputElement.required = true;
+    gradeLabel.appendChild(gradeInputElement);
+
+    const weightLabel = document.createElement("label");
+    const weightInputElement = document.createElement("input");
+    weightLabel.textContent = "Weging";
+    weightInputElement.type = "number";
+    weightInputElement.min = "1";
+    weightInputElement.step = "1";
+    weightInputElement.className = "recognized-weight-input";
+    weightInputElement.value = grade.weight;
+    weightInputElement.required = true;
+    weightLabel.appendChild(weightInputElement);
+
+    const removeButton = document.createElement("button");
+    removeButton.type = "button";
+    removeButton.className = "secondary-action-button recognized-remove-button";
+    removeButton.textContent = "Verwijderen";
+    removeButton.setAttribute("aria-label", `Herkend cijfer ${index + 1} verwijderen`);
+    removeButton.addEventListener("click", () => {
+      row.remove();
+      if (recognizedGradesList.childElementCount === 0) {
+        recognizedGradesPanel.hidden = true;
+      }
+    });
+
+    row.append(subjectLabel, gradeLabel, weightLabel, removeButton);
+    recognizedGradesList.appendChild(row);
+  });
+
+  recognizedGradesPanel.hidden = grades.length === 0;
 }
 
-function clearGradeImageSelection() {
-  if (selectedGradeImagePreviewUrl) {
-    URL.revokeObjectURL(selectedGradeImagePreviewUrl);
-    selectedGradeImagePreviewUrl = null;
+function clearGradeListImageSelection(clearInput = true) {
+  if (selectedGradeListPreviewUrl) {
+    URL.revokeObjectURL(selectedGradeListPreviewUrl);
+    selectedGradeListPreviewUrl = null;
   }
 
-  gradeImageInput.value = "";
-  gradeImagePreviewImage.removeAttribute("src");
-  gradeImagePreview.hidden = true;
+  if (clearInput) {
+    gradeListImageInput.value = "";
+  }
+  gradeListImagePreviewImage.removeAttribute("src");
+  gradeListImagePreview.hidden = true;
+  recognizeGradesButton.disabled = true;
+  ocrStatus.textContent = "";
+  recognizedGradesList.replaceChildren();
+  recognizedGradesPanel.hidden = true;
 }
 
-function handleGradeImageSelection() {
-  const file = gradeImageInput.files?.[0];
+function handleGradeListImageSelection() {
+  const file = gradeListImageInput.files?.[0];
+  clearGradeListImageSelection(false);
 
   if (!file) {
-    clearGradeImageSelection();
     return;
   }
 
   if (!file.type.startsWith("image/")) {
-    clearGradeImageSelection();
     showToast("Kies een afbeeldingsbestand.", "error");
     return;
   }
 
   if (file.size > 10 * 1024 * 1024) {
-    clearGradeImageSelection();
-    showToast("De foto is groter dan 10 MB. Kies een kleinere foto.", "error");
+    showToast("De afbeelding is groter dan 10 MB. Kies een kleinere afbeelding.", "error");
     return;
   }
 
-  if (selectedGradeImagePreviewUrl) {
-    URL.revokeObjectURL(selectedGradeImagePreviewUrl);
-  }
-
-  selectedGradeImagePreviewUrl = URL.createObjectURL(file);
-  gradeImagePreviewImage.src = selectedGradeImagePreviewUrl;
-  gradeImagePreview.hidden = false;
+  selectedGradeListPreviewUrl = URL.createObjectURL(file);
+  gradeListImagePreviewImage.src = selectedGradeListPreviewUrl;
+  gradeListImagePreview.hidden = false;
+  recognizeGradesButton.disabled = false;
 }
 
-async function deleteGradeImage(imagePath) {
-  const expectedPrefix = currentUser ? `users/${currentUser.uid}/grades/` : "";
+async function recognizeGradesFromImage() {
+  const imageFile = gradeListImageInput.files?.[0];
 
-  if (!imagePath || !expectedPrefix || !imagePath.startsWith(expectedPrefix)) {
+  if (!imageFile || isRecognizingGrades) {
     return;
   }
 
+  isRecognizingGrades = true;
+  recognizeGradesButton.disabled = true;
+  recognizeGradesButton.textContent = "Bezig met herkennen…";
+  ocrStatus.textContent = "OCR wordt geladen. Je afbeelding blijft op dit apparaat.";
+
+  let worker;
   try {
-    await deleteObject(ref(storage, imagePath));
-  } catch (error) {
-    if (error.code !== "storage/object-not-found") {
-      console.error("Kon de foto niet verwijderen.", error);
-      showToast("Het cijfer is gewist, maar de bijbehorende foto kon niet uit de cloud worden verwijderd.", "error");
+    const { default: Tesseract } = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js");
+    const { createWorker } = Tesseract;
+    worker = await createWorker("nld", 1, {
+      logger: (progress) => {
+        if (progress.status === "recognizing text") {
+          ocrStatus.textContent = `Tekst herkennen… ${Math.round(progress.progress * 100)}%`;
+        } else if (progress.status === "loading language traineddata") {
+          ocrStatus.textContent = "Nederlandse taalherkenning laden…";
+        }
+      }
+    });
+
+    const { data } = await worker.recognize(imageFile);
+    const grades = parseRecognizedGradeLines(data.text);
+
+    if (grades.length === 0) {
+      ocrStatus.textContent = "Ik kon geen regels met vakken en cijfers herkennen. Probeer een scherpere foto of vul het cijfer handmatig in.";
+      return;
     }
+
+    renderRecognizedGrades(grades);
+    ocrStatus.textContent = `${grades.length} mogelijke cijfers herkend. Controleer en verbeter ze hieronder voordat je ze toevoegt.`;
+  } catch (error) {
+    console.error("Kon geen tekst uit de afbeelding herkennen.", error);
+    ocrStatus.textContent = "De tekstherkenning is mislukt. Controleer je internetverbinding en probeer opnieuw.";
+  } finally {
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch (error) {
+        console.warn("OCR-worker kon niet netjes worden afgesloten.", error);
+      }
+    }
+    isRecognizingGrades = false;
+    recognizeGradesButton.disabled = !gradeListImageInput.files?.length;
+    recognizeGradesButton.textContent = "Herken vakken en cijfers";
   }
+}
+
+function importRecognizedGrades() {
+  const rows = Array.from(recognizedGradesList.querySelectorAll(".recognized-grade-row"));
+  const grades = rows.map((row) => ({
+    subject: normalizeSubjectName(row.querySelector(".recognized-subject-input").value),
+    grade: parseGradeValue(row.querySelector(".recognized-grade-input").value),
+    weight: parseGradeValue(row.querySelector(".recognized-weight-input").value)
+  }));
+  const invalidGrade = grades.find((grade) =>
+    !grade.subject || !Number.isFinite(grade.grade) || grade.grade < 1 || grade.grade > 10 ||
+    !Number.isFinite(grade.weight) || grade.weight < 1
+  );
+
+  if (invalidGrade) {
+    showToast("Controleer of ieder vak, cijfer (1–10) en weging (minimaal 1) geldig is.", "error");
+    return;
+  }
+
+  grades.forEach((grade) => {
+    const subjectKey = getSubjectKey(grade.subject);
+    if (!subjects[subjectKey]) {
+      subjects[subjectKey] = {
+        name: grade.subject,
+        grades: [],
+        targetAverage: null
+      };
+    }
+    subjects[subjectKey].name = grade.subject;
+    subjects[subjectKey].grades.push({
+      id: createId(),
+      grade: grade.grade,
+      weight: Math.round(grade.weight),
+      note: "Geïmporteerd uit cijferlijst"
+    });
+  });
+
+  saveSubjects();
+  renderApp();
+  clearGradeListImageSelection();
+  showToast(`${grades.length} herkende cijfers toegevoegd.`, "success");
 }
 
 async function addGrade(event) {
@@ -1745,9 +1840,6 @@ async function addGrade(event) {
   addButton.disabled = true;
 
   try {
-    const gradeId = createId();
-    const imageFile = gradeImageInput.files?.[0];
-    const imageData = imageFile ? await uploadGradeImage(imageFile, gradeId) : {};
     const subjectKey = getSubjectKey(normalizedSubject);
 
     if (!subjects[subjectKey]) {
@@ -1760,11 +1852,10 @@ async function addGrade(event) {
 
     subjects[subjectKey].name = normalizedSubject;
     subjects[subjectKey].grades.push({
-      id: gradeId,
+      id: createId(),
       grade: parsedGrade,
       weight: Math.round(parsedWeight),
-      note,
-      ...imageData
+      note
     });
 
     saveSubjects();
@@ -1772,13 +1863,12 @@ async function addGrade(event) {
     showToast(`Cijfer ${parsedGrade} voor ${normalizedSubject} opgeslagen! ✓`, "success");
 
     gradeForm.reset();
-    clearGradeImageSelection();
     subjectInput.value = normalizedSubject;
     gradeWeightInput.value = "1";
     gradeInput.focus();
   } catch (error) {
     console.error("Kon cijfer niet opslaan.", error);
-    showToast(error.message || getCloudSyncErrorMessage(error, "foto uploaden"), "error");
+    showToast(error.message || getCloudSyncErrorMessage(error, "opslaan"), "error");
   } finally {
     addButton.disabled = false;
   }
@@ -1791,7 +1881,6 @@ function deleteGrade(subjectKey, gradeId) {
     return;
   }
 
-  const removedGrade = subject.grades.find((gradeEntry) => gradeEntry.id === gradeId);
   subject.grades = subject.grades.filter((gradeEntry) => gradeEntry.id !== gradeId);
 
   if (subject.grades.length === 0) {
@@ -1801,9 +1890,6 @@ function deleteGrade(subjectKey, gradeId) {
 
   saveSubjects();
   renderApp();
-  if (removedGrade?.imagePath) {
-    void deleteGradeImage(removedGrade.imagePath);
-  }
 }
 
 function deleteSubject(subjectKey) {
@@ -1813,12 +1899,10 @@ function deleteSubject(subjectKey) {
     return;
   }
 
-  const imagePaths = subject.grades.map((gradeEntry) => gradeEntry.imagePath).filter(Boolean);
   delete subjects[subjectKey];
   delete collapsedSubjects[subjectKey];
   saveSubjects();
   renderApp();
-  imagePaths.forEach((imagePath) => void deleteGradeImage(imagePath));
 }
 
 function handleSubjectTargetChange(subjectKey, event) {
@@ -1862,14 +1946,10 @@ function clearGrades() {
     return;
   }
 
-  const imagePaths = Object.values(subjects)
-    .flatMap((subject) => subject.grades.map((gradeEntry) => gradeEntry.imagePath))
-    .filter(Boolean);
   subjects = {};
   lastGoalState = null;
   saveSubjects();
   renderApp();
-  imagePaths.forEach((imagePath) => void deleteGradeImage(imagePath));
 }
 
 function generateReport() {
@@ -2559,8 +2639,10 @@ function initializeApp() {
   document.addEventListener("click", closeSchoolYearOptions);
   schoolYearForm.addEventListener("submit", handleSchoolYearSubmit);
   gradeForm.addEventListener("submit", addGrade);
-  gradeImageInput.addEventListener("change", handleGradeImageSelection);
-  removeGradeImageButton.addEventListener("click", clearGradeImageSelection);
+  gradeListImageInput.addEventListener("change", handleGradeListImageSelection);
+  recognizeGradesButton.addEventListener("click", recognizeGradesFromImage);
+  importRecognizedGradesButton.addEventListener("click", importRecognizedGrades);
+  clearRecognizedGradesButton.addEventListener("click", clearGradeListImageSelection);
   goalForm.addEventListener("submit", calculateGoal);
   settingsForm.addEventListener("submit", (event) => event.preventDefault());
   clearGradesButton.addEventListener("click", clearGrades);

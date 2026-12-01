@@ -1369,9 +1369,28 @@ body[data-theme="dark"] #loginButton {
   padding-inline: 1rem;
 }
 
-#gradeImageInput {
+#gradeListImageInput {
   min-height: auto;
   padding: 0.75rem;
+}
+
+.grade-list-import-card {
+  display: grid;
+  gap: 0.8rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface-soft);
+}
+
+.grade-list-import-card h3,
+.recognized-grades-panel h4 {
+  margin: 0;
+}
+
+.grade-list-import-card .section-intro,
+.grade-list-import-card .settings-example {
+  margin: 0;
 }
 
 .grade-image-preview {
@@ -1389,19 +1408,54 @@ body[data-theme="dark"] #loginButton {
   background: var(--surface);
 }
 
-.subject-grade-image-link {
-  display: inline-block;
-  margin-top: 0.35rem;
+.recognized-grades-panel,
+.recognized-grades-list {
+  display: grid;
+  gap: 0.8rem;
 }
 
-.subject-grade-image-link img {
-  display: block;
-  width: min(100%, 15rem);
-  max-height: 12rem;
-  object-fit: contain;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-soft);
+.recognized-grade-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5rem, 0.5fr) minmax(5rem, 0.5fr) auto;
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.recognized-grade-row label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.recognized-grade-row input {
+  min-height: 3rem;
+  padding: 0.7rem;
+}
+
+.recognized-remove-button {
+  min-height: 3rem;
+  padding: 0.6rem 0.75rem;
+}
+
+#recognizedGradesPanel #importRecognizedGradesButton {
+  min-height: 3.5rem;
+  padding: 0.9rem 1rem;
+  border-radius: 18px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 800;
+}
+
+@media (max-width: 600px) {
+  .recognized-grade-row {
+    grid-template-columns: minmax(0, 1fr) minmax(5rem, 0.55fr);
+  }
+
+  .recognized-remove-button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
 }
 
 #addGradeButton:active,
